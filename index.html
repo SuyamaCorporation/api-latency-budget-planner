@@ -1,0 +1,373 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>APIレイテンシ予算プランナー</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  body { background-color: #030712; }
+  input[type=number]::-webkit-inner-spin-button { -webkit-appearance: none; }
+  .service-chip { cursor: pointer; transition: all 0.15s; }
+  .service-chip:hover { filter: brightness(1.2); }
+  canvas { display: block; }
+</style>
+</head>
+<body class="bg-gray-950 text-gray-100 min-h-screen font-sans">
+<div class="max-w-5xl mx-auto px-4 py-8">
+  <header class="mb-8">
+    <h1 class="text-3xl font-bold text-white mb-1">APIレイテンシ予算プランナー</h1>
+    <p class="text-gray-400 text-sm">マイクロサービスの依存グラフを定義し、エンドツーエンドのP95レイテンシを可視化</p>
+  </header>
+
+  <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+    <!-- Left: Services + Chain -->
+    <div class="lg:col-span-1 space-y-5">
+      <!-- Service registry -->
+      <div class="bg-gray-900 rounded-xl p-4 border border-gray-800">
+        <h2 class="text-sm font-semibold text-gray-300 mb-3">サービス一覧</h2>
+        <div id="service-list" class="space-y-2 mb-3"></div>
+        <div class="flex gap-2">
+          <input id="new-svc-name" placeholder="サービス名" maxlength="20"
+            class="flex-1 bg-gray-800 text-white text-sm rounded-lg px-3 py-1.5 border border-gray-700 focus:outline-none focus:border-indigo-500"
+            aria-label="新規サービス名">
+          <button id="btn-add-svc" class="bg-indigo-600 hover:bg-indigo-500 text-white text-sm px-3 py-1.5 rounded-lg transition-colors">追加</button>
+        </div>
+      </div>
+
+      <!-- Route builder -->
+      <div class="bg-gray-900 rounded-xl p-4 border border-gray-800">
+        <h2 class="text-sm font-semibold text-gray-300 mb-3">経路定義</h2>
+        <div id="route-list" class="space-y-2 mb-3"></div>
+        <div class="flex gap-2">
+          <select id="route-type" class="bg-gray-800 text-white text-xs rounded-lg px-2 py-1.5 border border-gray-700 focus:outline-none" aria-label="経路タイプ">
+            <option value="serial">直列</option>
+            <option value="parallel">並列</option>
+          </select>
+          <select id="route-svc" class="flex-1 bg-gray-800 text-white text-xs rounded-lg px-2 py-1.5 border border-gray-700 focus:outline-none" aria-label="サービス選択">
+          </select>
+          <button id="btn-add-route" class="bg-emerald-700 hover:bg-emerald-600 text-white text-xs px-3 py-1.5 rounded-lg transition-colors">追加</button>
+        </div>
+        <p class="text-xs text-gray-500 mt-2">直列=合計、並列=最大で集約されます</p>
+      </div>
+
+      <!-- P95 Target -->
+      <div class="bg-gray-900 rounded-xl p-4 border border-gray-800">
+        <h2 class="text-sm font-semibold text-gray-300 mb-2">P95 ターゲット (ms)</h2>
+        <input id="p95-target" type="number" value="500" min="1"
+          class="w-full bg-gray-800 text-white font-mono text-lg rounded-lg px-3 py-2 border border-gray-700 focus:outline-none focus:border-amber-500"
+          aria-label="P95レイテンシターゲット(ms)">
+        <p class="text-xs text-gray-500 mt-1">この値を超えるサービスをハイライト</p>
+      </div>
+
+      <!-- Save/load -->
+      <div class="bg-gray-900 rounded-xl p-4 border border-gray-800">
+        <h2 class="text-sm font-semibold text-gray-300 mb-2">設定保存 (3件)</h2>
+        <div class="flex gap-2">
+          <select id="config-slot" class="flex-1 bg-gray-800 text-white text-xs rounded-lg px-2 py-1.5 border border-gray-700 focus:outline-none" aria-label="保存スロット">
+            <option value="0">スロット 1</option>
+            <option value="1">スロット 2</option>
+            <option value="2">スロット 3</option>
+          </select>
+          <button id="btn-save-cfg" class="bg-gray-700 hover:bg-gray-600 text-xs text-white px-3 py-1.5 rounded-lg transition-colors">保存</button>
+          <button id="btn-load-cfg" class="bg-gray-700 hover:bg-gray-600 text-xs text-white px-3 py-1.5 rounded-lg transition-colors">読込</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Right: Visualization -->
+    <div class="lg:col-span-2 space-y-5">
+      <!-- Summary -->
+      <div class="bg-gray-900 rounded-xl p-5 border border-gray-800">
+        <h2 class="text-sm font-semibold text-gray-300 mb-4">📊 エンドツーエンドレイテンシ集計</h2>
+        <div class="grid grid-cols-2 gap-4 mb-4">
+          <div class="bg-gray-800 rounded-lg p-3 text-center">
+            <div class="text-xs text-gray-400">合計 P50</div>
+            <div id="total-p50" class="text-2xl font-bold text-blue-400">0 ms</div>
+          </div>
+          <div class="bg-gray-800 rounded-lg p-3 text-center">
+            <div class="text-xs text-gray-400">合計 P95</div>
+            <div id="total-p95" class="text-2xl font-bold text-amber-400">0 ms</div>
+          </div>
+        </div>
+        <div id="budget-bar-wrap" class="hidden">
+          <div class="flex justify-between text-xs text-gray-400 mb-1">
+            <span>P95使用率</span>
+            <span id="budget-pct-label"></span>
+          </div>
+          <div class="bg-gray-800 rounded-full h-3">
+            <div id="budget-bar" class="h-3 rounded-full transition-all" style="width:0%"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Service breakdown -->
+      <div class="bg-gray-900 rounded-xl p-4 border border-gray-800">
+        <h2 class="text-sm font-semibold text-gray-300 mb-3">🔍 サービス別詳細</h2>
+        <div id="service-detail" class="space-y-2"></div>
+      </div>
+
+      <!-- Bar chart canvas -->
+      <div class="bg-gray-900 rounded-xl p-4 border border-gray-800">
+        <h2 class="text-sm font-semibold text-gray-300 mb-3">📈 レイテンシ積み上げ棒グラフ</h2>
+        <canvas id="canvas-bar" width="560" height="240" aria-label="レイテンシ積み上げ棒グラフ"></canvas>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+const COLORS = ['#6366f1','#22c55e','#f59e0b','#ec4899','#06b6d4','#a78bfa','#fb923c','#84cc16','#e879f9','#38bdf8'];
+
+let services = [
+  { id: 1, name: 'API Gateway', p50: 15, p95: 45 },
+  { id: 2, name: 'Auth Service', p50: 30, p95: 80 },
+  { id: 3, name: 'User DB', p50: 5, p95: 20 },
+  { id: 4, name: 'Product Service', p50: 25, p95: 70 },
+  { id: 5, name: 'Cache', p50: 2, p95: 8 },
+];
+let routes = [
+  { type: 'serial', svcId: 1 },
+  { type: 'serial', svcId: 2 },
+  { type: 'parallel', svcId: 3 },
+  { type: 'parallel', svcId: 5 },
+  { type: 'serial', svcId: 4 },
+];
+let nextId = 10;
+
+function getColor(id) { return COLORS[id % COLORS.length]; }
+
+function renderServiceList() {
+  const el = document.getElementById('service-list');
+  el.innerHTML = services.map((s, i) => `
+    <div class="bg-gray-800 rounded-lg px-3 py-2" style="border-left: 3px solid ${getColor(s.id)}">
+      <div class="flex justify-between items-center mb-1">
+        <span class="text-sm font-medium text-gray-200">${s.name}</span>
+        <button onclick="removeSvc(${s.id})" class="text-gray-600 hover:text-red-400 text-xs transition-colors" aria-label="${s.name}を削除">✕</button>
+      </div>
+      <div class="grid grid-cols-2 gap-2">
+        <div class="flex items-center gap-1">
+          <label class="text-xs text-gray-500">P50</label>
+          <input type="number" value="${s.p50}" min="1" max="99999"
+            class="w-16 bg-gray-700 text-white text-xs font-mono rounded px-1 py-0.5 border border-gray-600 focus:outline-none"
+            oninput="updateSvc(${s.id},'p50',parseInt(this.value)||0)" aria-label="${s.name} P50レイテンシ">
+          <span class="text-xs text-gray-600">ms</span>
+        </div>
+        <div class="flex items-center gap-1">
+          <label class="text-xs text-gray-500">P95</label>
+          <input type="number" value="${s.p95}" min="1" max="99999"
+            class="w-16 bg-gray-700 text-white text-xs font-mono rounded px-1 py-0.5 border border-gray-600 focus:outline-none"
+            oninput="updateSvc(${s.id},'p95',parseInt(this.value)||0)" aria-label="${s.name} P95レイテンシ">
+          <span class="text-xs text-gray-600">ms</span>
+        </div>
+      </div>
+    </div>`).join('');
+
+  // Update route service dropdown
+  const sel = document.getElementById('route-svc');
+  sel.innerHTML = services.map(s => `<option value="${s.id}">${s.name}</option>`).join('');
+}
+
+function renderRouteList() {
+  const el = document.getElementById('route-list');
+  el.innerHTML = routes.map((r, i) => {
+    const svc = services.find(s => s.id === r.svcId);
+    if (!svc) return '';
+    const typeLabel = r.type === 'serial' ? '直列' : '並列';
+    const typeBg = r.type === 'serial' ? 'bg-blue-900 text-blue-300' : 'bg-amber-900 text-amber-300';
+    return `<div class="flex items-center gap-2 bg-gray-800 rounded-lg px-3 py-1.5">
+      <span class="text-xs px-1.5 py-0.5 rounded ${typeBg}">${typeLabel}</span>
+      <div class="w-3 h-3 rounded-full flex-shrink-0" style="background:${getColor(svc.id)}"></div>
+      <span class="text-sm text-gray-200 flex-1">${svc.name}</span>
+      <button onclick="removeRoute(${i})" class="text-gray-600 hover:text-red-400 text-xs transition-colors" aria-label="経路から削除">✕</button>
+    </div>`;
+  }).join('');
+}
+
+function updateSvc(id, key, val) {
+  const s = services.find(s => s.id === id);
+  if (s) { s[key] = val; recalc(); }
+}
+
+function removeSvc(id) {
+  services = services.filter(s => s.id !== id);
+  routes = routes.filter(r => r.svcId !== id);
+  renderServiceList(); renderRouteList(); recalc();
+}
+
+function removeRoute(i) {
+  routes.splice(i, 1);
+  renderRouteList(); recalc();
+}
+
+function calcTotals() {
+  // Serial = sum, Parallel = max within contiguous parallel groups
+  let totalP50 = 0, totalP95 = 0;
+  let parallelP50 = 0, parallelP95 = 0;
+  let inParallel = false;
+
+  for (let i = 0; i < routes.length; i++) {
+    const r = routes[i];
+    const svc = services.find(s => s.id === r.svcId);
+    if (!svc) continue;
+
+    if (r.type === 'parallel') {
+      inParallel = true;
+      parallelP50 = Math.max(parallelP50, svc.p50);
+      parallelP95 = Math.max(parallelP95, svc.p95);
+    } else {
+      if (inParallel) {
+        totalP50 += parallelP50; totalP95 += parallelP95;
+        parallelP50 = 0; parallelP95 = 0; inParallel = false;
+      }
+      totalP50 += svc.p50; totalP95 += svc.p95;
+    }
+  }
+  if (inParallel) { totalP50 += parallelP50; totalP95 += parallelP95; }
+  return { totalP50, totalP95 };
+}
+
+function recalc() {
+  const target = parseInt(document.getElementById('p95-target').value) || 500;
+  const { totalP50, totalP95 } = calcTotals();
+
+  document.getElementById('total-p50').textContent = `${totalP50} ms`;
+  document.getElementById('total-p95').textContent = `${totalP95} ms`;
+
+  const pct = Math.min((totalP95 / target) * 100, 100);
+  const over = totalP95 > target;
+  document.getElementById('budget-bar-wrap').classList.remove('hidden');
+  document.getElementById('budget-bar').style.width = `${pct}%`;
+  document.getElementById('budget-bar').className = `h-3 rounded-full transition-all ${over ? 'bg-red-500' : 'bg-green-500'}`;
+  document.getElementById('budget-pct-label').textContent = `${Math.round((totalP95 / target) * 100)}% (${totalP95}ms / ${target}ms)`;
+  document.getElementById('total-p95').className = `text-2xl font-bold ${over ? 'text-red-400' : 'text-amber-400'}`;
+
+  // Service detail
+  const det = document.getElementById('service-detail');
+  const routeSvcs = routes.map(r => services.find(s => s.id === r.svcId)).filter(Boolean);
+  const uniqueSvcs = [...new Map(routeSvcs.map(s => [s.id, s])).values()];
+
+  det.innerHTML = uniqueSvcs.map(s => {
+    const pct50 = totalP50 > 0 ? (s.p50 / totalP50 * 100).toFixed(0) : 0;
+    const pct95 = totalP95 > 0 ? (s.p95 / totalP95 * 100).toFixed(0) : 0;
+    const over95 = s.p95 > target;
+    return `<div class="flex items-center gap-3 rounded-lg px-3 py-2 ${over95 ? 'bg-red-950 border border-red-700' : 'bg-gray-800'}">
+      <div class="w-3 h-3 rounded-full flex-shrink-0" style="background:${getColor(s.id)}"></div>
+      <span class="text-sm flex-1 ${over95 ? 'text-red-300' : 'text-gray-200'}">${s.name} ${over95 ? '⚠' : ''}</span>
+      <span class="text-xs text-gray-400 w-24 text-right font-mono">P50: ${s.p50}ms (${pct50}%)</span>
+      <span class="text-xs ${over95 ? 'text-red-300' : 'text-gray-400'} w-24 text-right font-mono">P95: ${s.p95}ms (${pct95}%)</span>
+    </div>`;
+  }).join('') || '<p class="text-gray-500 text-sm">経路にサービスを追加してください</p>';
+
+  drawBarChart(uniqueSvcs, target);
+}
+
+function drawBarChart(svcs, target) {
+  const canvas = document.getElementById('canvas-bar');
+  const ctx = canvas.getContext('2d');
+  const W = canvas.width, H = canvas.height;
+  const PAD = { top: 20, right: 20, bottom: 50, left: 55 };
+
+  ctx.clearRect(0, 0, W, H);
+  ctx.fillStyle = '#111827';
+  ctx.fillRect(0, 0, W, H);
+
+  if (svcs.length === 0) return;
+
+  const maxVal = Math.max(...svcs.flatMap(s => [s.p50, s.p95]), target) * 1.1;
+  const chartW = W - PAD.left - PAD.right;
+  const chartH = H - PAD.top - PAD.bottom;
+  const barGroupW = chartW / svcs.length;
+  const barW = barGroupW * 0.35;
+
+  const yScale = v => PAD.top + chartH - (v / maxVal) * chartH;
+
+  // Grid
+  ctx.strokeStyle = '#1f2937'; ctx.lineWidth = 1;
+  for (let i = 0; i <= 4; i++) {
+    const y = PAD.top + (i / 4) * chartH;
+    ctx.beginPath(); ctx.moveTo(PAD.left, y); ctx.lineTo(W - PAD.right, y); ctx.stroke();
+    const v = maxVal * (1 - i / 4);
+    ctx.fillStyle = '#6b7280'; ctx.font = '10px monospace'; ctx.textAlign = 'right';
+    ctx.fillText(`${Math.round(v)}`, PAD.left - 4, y + 3);
+  }
+
+  // Target line
+  const yTarget = yScale(target);
+  ctx.strokeStyle = '#fbbf24'; ctx.setLineDash([5, 3]); ctx.lineWidth = 1.5;
+  ctx.beginPath(); ctx.moveTo(PAD.left, yTarget); ctx.lineTo(W - PAD.right, yTarget); ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.fillStyle = '#fbbf24'; ctx.font = '10px sans-serif'; ctx.textAlign = 'left';
+  ctx.fillText(`P95目標 ${target}ms`, PAD.left + 4, yTarget - 4);
+
+  svcs.forEach((svc, i) => {
+    const gx = PAD.left + i * barGroupW + barGroupW * 0.1;
+    const color = getColor(svc.id);
+
+    // P50 bar
+    const h50 = (svc.p50 / maxVal) * chartH;
+    ctx.fillStyle = color + 'aa';
+    ctx.fillRect(gx, yScale(svc.p50), barW, h50);
+
+    // P95 bar
+    const h95 = (svc.p95 / maxVal) * chartH;
+    const over95 = svc.p95 > target;
+    ctx.fillStyle = over95 ? '#ef444499' : color + '66';
+    ctx.fillRect(gx + barW + 2, yScale(svc.p95), barW, h95);
+
+    // Labels
+    ctx.fillStyle = '#9ca3af'; ctx.font = '9px sans-serif'; ctx.textAlign = 'center';
+    const midX = gx + barW;
+    ctx.save(); ctx.translate(midX, H - 10); ctx.rotate(-Math.PI / 5);
+    ctx.fillText(svc.name.length > 10 ? svc.name.slice(0, 10) + '..' : svc.name, 0, 0);
+    ctx.restore();
+  });
+
+  // Legend
+  ctx.fillStyle = '#6b7280'; ctx.fillRect(PAD.left, H - 10, 10, 7); ctx.font = '9px sans-serif'; ctx.textAlign = 'left';
+  ctx.fillText('P50', PAD.left + 13, H - 4);
+  ctx.fillStyle = '#4b5563'; ctx.fillRect(PAD.left + 40, H - 10, 10, 7);
+  ctx.fillStyle = '#6b7280'; ctx.fillText('P95', PAD.left + 53, H - 4);
+}
+
+// Event listeners
+document.getElementById('btn-add-svc').addEventListener('click', () => {
+  const nameEl = document.getElementById('new-svc-name');
+  const name = nameEl.value.trim();
+  if (!name || services.length >= 10) return;
+  services.push({ id: nextId++, name, p50: 10, p95: 30 });
+  nameEl.value = '';
+  renderServiceList(); recalc();
+});
+
+document.getElementById('btn-add-route').addEventListener('click', () => {
+  const type = document.getElementById('route-type').value;
+  const svcId = parseInt(document.getElementById('route-svc').value);
+  if (!svcId) return;
+  routes.push({ type, svcId });
+  renderRouteList(); recalc();
+});
+
+document.getElementById('p95-target').addEventListener('input', recalc);
+
+document.getElementById('btn-save-cfg').addEventListener('click', () => {
+  const slot = document.getElementById('config-slot').value;
+  const cfg = { services, routes };
+  localStorage.setItem(`latency_cfg_${slot}`, JSON.stringify(cfg));
+  alert(`スロット${parseInt(slot)+1}に保存しました`);
+});
+
+document.getElementById('btn-load-cfg').addEventListener('click', () => {
+  const slot = document.getElementById('config-slot').value;
+  const saved = localStorage.getItem(`latency_cfg_${slot}`);
+  if (!saved) { alert('保存データがありません'); return; }
+  const cfg = JSON.parse(saved);
+  services = cfg.services; routes = cfg.routes;
+  renderServiceList(); renderRouteList(); recalc();
+});
+
+// Init
+renderServiceList(); renderRouteList(); recalc();
+</script>
+</body>
+</html>
